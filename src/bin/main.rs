@@ -43,6 +43,8 @@ struct ResponseData {
     boxes: heapless::Vec<heapless::Vec<u32, 6>, 10>,  // Array of arrays: [[x,y,w,h,score,target], ...]
     #[serde(default)]
     resolution: heapless::Vec<u32, 2>,
+    #[serde(default)]
+    image: Option<heapless::String<32>>,  // Base64-encoded JPEG image (truncated, actual size varies)
 }
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
@@ -115,6 +117,7 @@ async fn uart_tx_task(mut tx: UartTx<'static, Async>) {
         let _ = tx.write_all(b"AT+INVOKE=1,0,0\r").await;
         let _ = tx.flush();
 
+        
         // Wait for response and next inference cycle
         Timer::after(Duration::from_millis(2000)).await;
     }
@@ -163,21 +166,68 @@ async fn uart_rx_task(mut rx: UartRx<'static, Async>) {
 
                                     match serde_json_core::from_str::<GroveResponse>(json_str) {
                                         Ok((response, _)) => {
-                                            info!("=== Detection Result ===");
-                                            info!("Message: {}", response.name.as_str());
-                                            info!("Object count: {}", response.data.count);
-                                            info!("Performance (ms): {:?}", response.data.perf.as_slice());
-                                            info!("Resolution: {}x{}",
-                                                response.data.resolution.get(0).unwrap_or(&0),
-                                                response.data.resolution.get(1).unwrap_or(&0));
+                                            info!("╔══════════════════════════════════════╗");
+                                            info!("║      Detection Result                ║");
+                                            info!("╠══════════════════════════════════════╣");
+                                            info!("  Model: {}", response.name.as_str());
 
-                                            for (i, bbox) in response.data.boxes.iter().enumerate() {
-                                                if bbox.len() >= 6 {
-                                                    info!("Object {}: x={}, y={}, w={}, h={}, score={}, target={}",
-                                                        i, bbox[0], bbox[1], bbox[2], bbox[3], bbox[4], bbox[5]);
+                                            let width = response.data.resolution.get(0).unwrap_or(&0);
+                                            let height = response.data.resolution.get(1).unwrap_or(&0);
+                                            info!("  Resolution: {}x{}", width, height);
+
+                                            if let Some(preprocess) = response.data.perf.get(0) {
+                                                if let Some(inference) = response.data.perf.get(1) {
+                                                    if let Some(postprocess) = response.data.perf.get(2) {
+                                                        let total = preprocess + inference + postprocess;
+                                                        info!("  Timing: {}ms (pre:{} inf:{} post:{})",
+                                                            total, preprocess, inference, postprocess);
+                                                    }
                                                 }
                                             }
-                                            info!("=====================");
+
+                                            info!("╠══════════════════════════════════════╣");
+
+                                            if response.data.count > 0 {
+                                                info!("  {} object(s) detected:", response.data.count);
+                                                info!("╠══════════════════════════════════════╣");
+
+                                                for (i, bbox) in response.data.boxes.iter().enumerate() {
+                                                    if bbox.len() >= 6 {
+                                                        let x = bbox[0];
+                                                        let y = bbox[1];
+                                                        let w = bbox[2];
+                                                        let h = bbox[3];
+                                                        let score = bbox[4];
+                                                        let target = bbox[5];
+
+                                                        // Convert score to percentage (assuming score is 0-100)
+                                                        info!("  [{}] Target #{} - Confidence: {}%", i+1, target, score);
+                                                        info!("      Position: ({}, {})", x, y);
+                                                        info!("      Size: {}x{} px", w, h);
+
+                                                        // Calculate percentage of frame
+                                                        if *width > 0 && *height > 0 {
+                                                            let area_pct = (w * h * 100) / (width * height);
+                                                            info!("      Coverage: {}% of frame", area_pct);
+                                                        }
+
+                                                        if i < response.data.boxes.len() - 1 {
+                                                            info!("  ──────────────────────────────────────");
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                info!("  No objects detected");
+                                            }
+
+                                            // Handle image data if present
+                                            if let Some(img) = &response.data.image {
+                                                info!("╠══════════════════════════════════════╣");
+                                                info!("  Image: {} bytes (base64)", img.len());
+                                                info!("  [Image data received but not decoded]");
+                                            }
+
+                                            info!("╚══════════════════════════════════════╝");
                                         }
                                         Err(e) => {
                                             info!("Parse error: {:?}", e);
