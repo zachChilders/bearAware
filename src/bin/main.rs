@@ -36,7 +36,6 @@ struct GroveResponse {
 
 #[derive(Debug, Deserialize)]
 struct ResponseData {
-    #[serde(default)]
     count: u32,
     #[serde(default)]
     perf: heapless::Vec<u32, 3>,
@@ -44,10 +43,6 @@ struct ResponseData {
     boxes: heapless::Vec<heapless::Vec<u32, 6>, 10>,  // Array of arrays: [[x,y,w,h,score,target], ...]
     #[serde(default)]
     resolution: heapless::Vec<u32, 2>,
-    #[serde(skip)]
-    image: (),
-    #[serde(skip)]
-    rotate: (),
 }
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
@@ -117,7 +112,6 @@ async fn uart_tx_task(mut tx: UartTx<'static, Async>) {
     loop {
         // Send AT+INVOKE command to trigger inference once
         // Use -1 for continuous inference, or 1 for single shot
-        info!("Sending AT+INVOKE command");
         let _ = tx.write_all(b"AT+INVOKE=1,0,0\r").await;
         let _ = tx.flush();
 
@@ -163,33 +157,35 @@ async fn uart_rx_task(mut rx: UartRx<'static, Async>) {
 
                             // Try to parse the complete JSON
                             if let Ok(json_str) = core::str::from_utf8(&json_buffer) {
-                                match serde_json_core::from_str::<GroveResponse>(json_str) {
-                                    Ok((response, _)) => {
-                                        info!("=== Detection Result ===");
-                                        info!("Message: {}", response.name.as_str());
-                                        info!("Object count: {}", response.data.count);
-                                        info!("Performance (ms): {:?}", response.data.perf.as_slice());
-                                        info!("Resolution: {}x{}",
-                                            response.data.resolution.get(0).unwrap_or(&0),
-                                            response.data.resolution.get(1).unwrap_or(&0));
+                                // Only parse type 1 INVOKE messages (detection results)
+                                // Check that "type": 1 appears at the start of the JSON (before "name")
+                                if json_str.starts_with("{\"type\": 1,") || json_str.starts_with("{\"type\":1,") {
 
-                                        for (i, bbox) in response.data.boxes.iter().enumerate() {
-                                            if bbox.len() >= 6 {
-                                                info!("Object {}: x={}, y={}, w={}, h={}, score={}, target={}",
-                                                    i, bbox[0], bbox[1], bbox[2], bbox[3], bbox[4], bbox[5]);
+                                    match serde_json_core::from_str::<GroveResponse>(json_str) {
+                                        Ok((response, _)) => {
+                                            info!("=== Detection Result ===");
+                                            info!("Message: {}", response.name.as_str());
+                                            info!("Object count: {}", response.data.count);
+                                            info!("Performance (ms): {:?}", response.data.perf.as_slice());
+                                            info!("Resolution: {}x{}",
+                                                response.data.resolution.get(0).unwrap_or(&0),
+                                                response.data.resolution.get(1).unwrap_or(&0));
+
+                                            for (i, bbox) in response.data.boxes.iter().enumerate() {
+                                                if bbox.len() >= 6 {
+                                                    info!("Object {}: x={}, y={}, w={}, h={}, score={}, target={}",
+                                                        i, bbox[0], bbox[1], bbox[2], bbox[3], bbox[4], bbox[5]);
+                                                }
                                             }
+                                            info!("=====================");
                                         }
-                                        info!("=====================");
-                                    }
-                                    Err(e) => {
-                                        // Only log errors for type 1 INVOKE messages (detection results)
-                                        if json_str.contains("\"type\": 1") && json_str.contains("\"name\": \"INVOKE\"") {
-                                            info!("Error: {:?}", e);
-                                            info!("Failed to parse detection result");
+                                        Err(e) => {
+                                            info!("Parse error: {:?}", e);
+                                            info!("Full JSON: {}", json_str);
                                         }
-                                        // Silently ignore other message types
                                     }
                                 }
+                                // Silently ignore all other message types
                             }
                             json_buffer.clear();
                         }
