@@ -106,20 +106,41 @@ async fn uart_tx_task(mut tx: UartTx<'static, Async>) {
     // Wait a bit for the Grove module to initialize
     Timer::after(Duration::from_millis(2000)).await;
 
-    // First try a simple AT command to test connectivity
-    let _ = tx.write_all(b"AT\r");
+    // Query device status and configuration
+    info!("Querying Grove module status...");
+
+    let _ = tx.write_all(b"AT\r").await;
     let _ = tx.flush();
     Timer::after(Duration::from_millis(500)).await;
 
-    loop {
-        // Send AT+INVOKE command to trigger inference once
-        // Use -1 for continuous inference, or 1 for single shot
-        let _ = tx.write_all(b"AT+INVOKE=1,0,0\r").await;
-        let _ = tx.flush();
+    let _ = tx.write_all(b"AT+ID?\r").await;
+    let _ = tx.flush();
+    Timer::after(Duration::from_millis(500)).await;
 
-        
-        // Wait for response and next inference cycle
-        Timer::after(Duration::from_millis(2000)).await;
+    let _ = tx.write_all(b"AT+MODEL?\r").await;
+    let _ = tx.flush();
+    Timer::after(Duration::from_millis(500)).await;
+
+    let _ = tx.write_all(b"AT+SENSOR?\r").await;
+    let _ = tx.flush();
+    Timer::after(Duration::from_millis(500)).await;
+
+    let _ = tx.write_all(b"AT+INVOKE?\r").await;
+    let _ = tx.flush();
+    Timer::after(Duration::from_millis(500)).await;
+
+    info!("Starting continuous inference...");
+
+    // Start continuous inference mode
+    // Parameters: N_TIMES=-1 (continuous), FILTER=0 (no filter), SHOW=0 (full data)
+    let _ = tx.write_all(b"AT+INVOKE=-1,0,0\r").await;
+    let _ = tx.flush();
+
+    info!("Continuous inference started. Waiting for events...");
+
+    // Just wait - the Grove module will continuously send detection events
+    loop {
+        Timer::after(Duration::from_millis(10000)).await;
     }
 }
 
@@ -160,20 +181,50 @@ async fn uart_rx_task(mut rx: UartRx<'static, Async>) {
 
                             // Try to parse the complete JSON
                             if let Ok(json_str) = core::str::from_utf8(&json_buffer) {
-                                // Only parse type 1 INVOKE messages (detection results)
+                                // Show ALL JSON responses for debugging
+                                info!("─────────────────────────────────────");
+                                info!("JSON length: {} bytes", json_str.len());
+
+                                // Check for all expected fields
+                                let has_image = json_str.contains("\"image\"");
+                                let has_boxes = json_str.contains("\"boxes\"");
+                                let has_resolution = json_str.contains("\"resolution\"");
+                                let has_perf = json_str.contains("\"perf\"");
+
+                                info!("Fields present: image={}, boxes={}, resolution={}, perf={}",
+                                    has_image, has_boxes, has_resolution, has_perf);
+
+                                if has_image {
+                                    info!("Contains 'image' field!");
+                                    // Show truncated preview if image is present
+                                    let preview_len = core::cmp::min(300, json_str.len());
+                                    info!("Preview: {}...", &json_str[..preview_len]);
+                                } else {
+                                    // Show full JSON if it's small (no image)
+                                    if json_str.len() <= 800 {
+                                        info!("JSON: {}", json_str);
+                                    } else {
+                                        let preview_len = core::cmp::min(800, json_str.len());
+                                        info!("Preview: {}...", &json_str[..preview_len]);
+                                    }
+                                }
+
+                                // Parse ALL type 1 INVOKE messages (detection results) regardless of code
                                 // Check that "type": 1 appears at the start of the JSON (before "name")
                                 if json_str.starts_with("{\"type\": 1,") || json_str.starts_with("{\"type\":1,") {
-
+                                    info!(">>> Processing TYPE 1 message");
                                     match serde_json_core::from_str::<GroveResponse>(json_str) {
                                         Ok((response, _)) => {
                                             info!("╔══════════════════════════════════════╗");
                                             info!("║      Detection Result                ║");
                                             info!("╠══════════════════════════════════════╣");
                                             info!("  Model: {}", response.name.as_str());
+                                            info!("  Response code: {}", response.code);
 
                                             let width = response.data.resolution.get(0).unwrap_or(&0);
                                             let height = response.data.resolution.get(1).unwrap_or(&0);
                                             info!("  Resolution: {}x{}", width, height);
+                                            info!("  Boxes array length: {}", response.data.boxes.len());
 
                                             if let Some(preprocess) = response.data.perf.get(0) {
                                                 if let Some(inference) = response.data.perf.get(1) {
